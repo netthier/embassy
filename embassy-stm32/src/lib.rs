@@ -326,6 +326,8 @@ pub mod fmac;
 pub mod fmc;
 #[cfg(any(gfxmmu_v2, gfxmmu_n6))]
 pub mod gfxmmu;
+#[cfg(gpu2d)]
+pub mod gpu2d;
 #[cfg(hash)]
 pub mod hash;
 #[cfg(hrtim)]
