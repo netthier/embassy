@@ -1,6 +1,6 @@
 use core::marker::PhantomData;
-use core::sync::atomic::{AtomicU32, Ordering};
 use core::task::Poll;
+use core::sync::atomic::{AtomicU32, Ordering};
 
 use embassy_sync::waitqueue::AtomicWaker;
 
@@ -34,9 +34,7 @@ impl<T: Instance> interrupt::typelevel::Handler<T::Interrupt> for InterruptHandl
         regs.itctrl().modify(|w| w.set_clc(false));
         cortex_m::asm::dsb();
 
-        let state = T::state();
-        state.last_id.store(regs.clid().read().id(), Ordering::Release);
-        state.waker.wake();
+        T::state().waker.wake();
     }
 }
 
@@ -67,7 +65,7 @@ pub struct Gpu2d<'d, T: Instance> {
 }
 
 impl<'d, T: Instance> Gpu2d<'d, T> {
-    /// Create a new GPU2D driver.
+    /// Create a new GPU2D driver
     pub fn new(
         _peri: Peri<'d, T>,
         _irq: impl interrupt::typelevel::Binding<T::Interrupt, InterruptHandler<T>>
@@ -77,7 +75,6 @@ impl<'d, T: Instance> Gpu2d<'d, T> {
         rcc::enable_and_reset::<T>();
 
         let state = T::state();
-        state.last_id.store(0, Ordering::Relaxed);
         state.error.store(0, Ordering::Relaxed);
 
         T::Interrupt::unpend();
@@ -103,23 +100,37 @@ impl<'d, T: Instance> Gpu2d<'d, T> {
 
     /// Get the ID of the last completed command list
     pub fn last_completed_command_list_id(&self) -> u32 {
-        self.state.last_id.load(Ordering::Acquire)
+        T::regs().clid().read().id()
     }
 
-    /// Wait until the command list with the given ID has completed.
+    /// Wait until the command list with the given ID has completed
     pub async fn wait_command_list_complete(&self, cl_id: u32) -> Result<(), Error> {
         core::future::poll_fn(|cx| {
             self.state.waker.register(cx.waker());
-            let error = self.state.error.load(Ordering::Acquire);
-            if error != 0 {
-                Poll::Ready(Err(Error::System(error)))
-            } else if self.state.last_id.load(Ordering::Acquire) >= cl_id {
-                Poll::Ready(Ok(()))
-            } else {
-                Poll::Pending
-            }
+            poll_wait_command_list_complete(&T::regs(), T::state(), cl_id)
         })
         .await
+    }
+}
+
+fn poll_wait_command_list_complete(regs: &Regs, state: &State, cl_id: u32) -> Poll<Result<(), Error>> {
+    let error = state.error.load(Ordering::Acquire);
+    if error != 0 {
+        Poll::Ready(Err(Error::System(error)))
+    } else if regs.clid().read().id() >= cl_id {
+        Poll::Ready(Ok(()))
+    } else {
+        Poll::Pending
+    }
+}
+
+/// Blocking wait until the command list with the given ID has completed
+pub fn blocking_wait_command_list_complete<T: Instance>(cl_id: u32) -> Result<(), Error> {
+    loop {
+        if let Poll::Ready(res) = poll_wait_command_list_complete(&T::regs(), T::state(), cl_id) {
+            return res;
+        }
+        cortex_m::asm::wfe();
     }
 }
 
@@ -131,7 +142,6 @@ impl<'d, T: Instance> Drop for Gpu2d<'d, T> {
 
 struct State {
     waker: AtomicWaker,
-    last_id: AtomicU32,
     error: AtomicU32,
 }
 
@@ -139,7 +149,6 @@ impl State {
     const fn new() -> Self {
         Self {
             waker: AtomicWaker::new(),
-            last_id: AtomicU32::new(0),
             error: AtomicU32::new(0),
         }
     }
